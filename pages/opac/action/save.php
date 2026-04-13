@@ -42,8 +42,25 @@ if (isset($_POST['form'])) {
 
         $sqlSet = [];
         $sqlParams = [];
-        $sqlRaw = 'insert ignore into self_registration_' . trim(strtolower(str_replace(' ', '_', $schema->name))) . ' set ';
-        
+        $baseTable = 'self_registration_' . trim(strtolower(str_replace(' ', '_', $schema->name)));
+        $sqlRaw = 'insert into ' . $baseTable . ' set ';
+
+        // Validate duplicate NIS/member_id before insert
+        $nisFieldId = @array_pop(array_keys(array_filter($structure, fn($d) => $d['field'] === 'member_id')));
+        $nisValue = $_POST['form'][$nisFieldId] ?? '';
+        if (!empty($nisValue)) {
+            $checkPending = DB::getInstance()->prepare('SELECT id FROM ' . $baseTable . ' WHERE member_id = ?');
+            $checkPending->execute([$nisValue]);
+            if ($checkPending->rowCount() > 0) {
+                throw new Exception('NIS/ID ' . htmlspecialchars($nisValue) . ' sudah terdaftar dan sedang menunggu verifikasi pustakawan.');
+            }
+            $checkMember = DB::getInstance()->prepare('SELECT member_id FROM member WHERE member_id = ?');
+            $checkMember->execute([$nisValue]);
+            if ($checkMember->rowCount() > 0) {
+                throw new Exception('NIS/ID ' . htmlspecialchars($nisValue) . ' sudah terdaftar sebagai anggota aktif perpustakaan.');
+            }
+        }
+
         foreach ($_POST['form'] as $order => $value) {
 
             $detail = $structure[$order];
