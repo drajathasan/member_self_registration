@@ -3,7 +3,7 @@
  * Plugin Name: member_self_registration
  * Plugin URI: https://github.com/drajathasan/member_self_registration
  * Description: Plugin untuk daftar online
- * Version: 1.0.0
+ * Version: 2.0.2
  * Author: Drajat Hasan
  * Author URI: Drajat Hasan
  */
