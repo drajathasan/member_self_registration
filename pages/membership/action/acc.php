@@ -4,109 +4,118 @@ use SLiMS\Plugins;
 
 defined('INDEX_AUTH') or die('Direct access is not allowed!');
 
-$member_id = $_POST['form']['member_id']??0;
+// Whitelist: kolom dari tabel pendaftaran yang boleh masuk ke tabel member
+const MEMBER_COLUMN_WHITELIST = [
+    'member_id', 'member_name', 'gender', 'birth_date', 'member_type_id',
+    'member_address', 'member_mail_address', 'member_email', 'postal_code',
+    'inst_name', 'member_image', 'pin', 'member_phone', 'member_fax',
+    'member_notes', 'mpasswd',
+];
+
+$member_id = $_POST['form']['member_id'] ?? 0;
 Plugins::getInstance()->execute('member_self_before_acc', ['member_id' => $member_id, 'activeSchema' => $activeSchema]);
 
 $schema = $activeSchema->fetchObject();
 $baseTable = 'self_registration_' . trim(strtolower(str_replace(' ', '_', $schema->name)));
 
-$data = DB::getInstance()->prepare('select * from ' . $baseTable . ' where member_id = ?');
-$data->execute([$member_id]);
+try {
+    $data = DB::getInstance()->prepare('SELECT * FROM ' . $baseTable . ' WHERE member_id = ?');
+    $data->execute([$member_id]);
 
-if ($data->rowCount() < 1) {
-    redirect()->back();
-    exit;
-}
+    if ($data->rowCount() < 1) {
+        redirect()->back();
+        exit;
+    }
 
-$result = $data->fetch(PDO::FETCH_ASSOC);
-$result_customs = [];
+    $result = $data->fetch(PDO::FETCH_ASSOC);
+    $result_customs = [];
 
-$columnNames = array_keys($result);
-foreach ($columnNames as $columnName) {
-    $newValue = $_POST['form'][$columnName]??'';
+    // Check if member_id already exists in active member table
+    $checkMember = DB::getInstance()->prepare('SELECT member_id FROM member WHERE member_id = ?');
+    $checkMember->execute([$member_id]);
+    if ($checkMember->rowCount() > 0) {
+        toastr('NIS/ID ' . htmlspecialchars($member_id) . ' sudah terdaftar sebagai anggota aktif.')->error();
+        exit;
+    }
 
-    if (is_array($newValue)) $newValue = json_encode($newValue);
+    $columnNames = array_keys($result);
+    foreach ($columnNames as $columnName) {
+        $newValue = $_POST['form'][$columnName] ?? '';
 
-    if (substr($columnName, 0,4) === 'adv_') {
-        if (!isset($result_customs['member_id'])) {
-            $result_customs['member_id'] = $member_id;
+        if (is_array($newValue)) $newValue = json_encode($newValue);
+
+        // Handle custom advance fields
+        if (substr($columnName, 0, 4) === 'adv_') {
+            if (!isset($result_customs['member_id'])) {
+                $result_customs['member_id'] = $member_id;
+            }
+            $result_customs[$columnName] = $newValue;
+            unset($result[$columnName]);
+            continue;
         }
-        $result_customs[$columnName] = $newValue;
-        unset($result[$columnName]);
-        continue;
+
+        // Skip non-whitelisted columns — do not let them into member table
+        if (!in_array($columnName, MEMBER_COLUMN_WHITELIST)) {
+            unset($result[$columnName]);
+            continue;
+        }
+
+        // Hash password properly
+        if ($columnName === 'mpasswd' && !empty($newValue)) {
+            $newValue = password_hash($newValue, PASSWORD_BCRYPT);
+        }
+
+        if (empty($newValue)) continue;
+
+        $result[$columnName] = $newValue;
     }
 
-    if ($columnName === 'mpasswd' && !empty($newValue)) {
-        $_POST['form'][$columnName] = password_hash($newValue, PASSWORD_BCRYPT);
+    // Set required member fields
+    $result['input_date']        = date('Y-m-d');
+    $result['register_date']     = date('Y-m-d');
+    $result['member_since_date'] = date('Y-m-d');
+    $result['last_update']       = date('Y-m-d');
+    $result['expire_date']       = date('Y-m-d', strtotime('+1 year'));
+    $result['is_new']            = 1;
+
+    // Use member_type expire_date if available
+    if (!empty($result['member_type_id'])) {
+        $memberType = DB::getInstance()->prepare('SELECT member_periode FROM mst_member_type WHERE member_type_id = ?');
+        $memberType->execute([$result['member_type_id']]);
+        if ($memberType->rowCount() === 1) {
+            $periode = $memberType->fetchObject()->member_periode;
+            $result['expire_date'] = date('Y-m-d', strtotime('+' . (int)$periode . ' days'));
+        }
     }
 
-    if (empty($newValue)) continue;
-    if (is_array($newValue)) $newValue = json_encode($newValue);
+    $columns = implode(',', array_map(fn($col) => '`' . $col . '` = ?', array_keys($result)));
 
-    $result[$columnName] = $newValue;
-}
+    $insert = DB::getInstance()->prepare('INSERT INTO `member` SET ' . $columns);
+    $process = $insert->execute(array_values($result));
 
-$result['input_date'] = $result['created_at'];
-unset($result['created_at']);
-unset($result['updated_at']);
-
-$result['register_date'] = date('Y-m-d');
-$result['member_since_date'] = date('Y-m-d');
-$result['last_update'] = date('Y-m-d');
-$result['expire_date'] = date('Y-m-d', strtotime('+1 year'));
-$result['is_new'] = 1;
-
-if (isset($result['member_type_id'])) {
-    $memberType = DB::getInstance()->prepare('select member_periode from mst_member_type where member_type_id = ?');
-    $memberType->execute([$result['member_type_id']]);
-
-    if ($memberType->rowCount() == 1) {
-        $memberTypeData = $memberType->fetchObject();
-        $periode = $memberTypeData->member_periode;
-        $result['expire_date'] = date('Y-m-d', strtotime('+' . $periode . ' days'));
+    if (!$process) {
+        throw new \Exception('Gagal menyimpan data anggota ke database.');
     }
-}
 
-$columns = implode(',', array_map(function($column) {
-    return '`' . $column . '` = ?';
-}, array_keys($result)));
-
-$insert = DB::getInstance()->prepare(<<<SQL
-insert ignore 
-        into `member`
-            set {$columns}
-SQL);
-
-$process = $insert->execute(array_values($result));
-
-if (count($result_customs) && $process) {
-    $column_customs = implode(',', array_map(function($column) {
-        return '`' . $column . '` = ?';
-    }, array_keys($result_customs)));
-
-    $insert_custom = DB::getInstance()->prepare(<<<SQL
-    insert ignore 
-            into `member_custom`
-                set {$column_customs}
-    SQL);
-
-    $process_custom = $insert_custom->execute(array_values($result_customs));
-}
-
-if ($process) {
-    
-    if (isset($process_custom) && $process_custom == false) {
-        toastr('Gagal menyimpan data custom')->success();
+    // Handle custom fields
+    if (count($result_customs) > 0) {
+        $column_customs = implode(',', array_map(fn($col) => '`' . $col . '` = ?', array_keys($result_customs)));
+        $insert_custom = DB::getInstance()->prepare('INSERT IGNORE INTO `member_custom` SET ' . $column_customs);
+        $insert_custom->execute(array_values($result_customs));
     }
-    
+
+    Plugins::getInstance()->execute('member_self_after_acc', ['member_id' => $member_id]);
+
     toastr('Data berhasil disimpan')->success();
-    echo '<script>top.jQuery.colorbox.close();</script>';
 
-    // delete data
-    $delete = DB::getInstance()->prepare('delete from ' . $baseTable . ' where member_id = ?');
+    // Delete from pending table
+    $delete = DB::getInstance()->prepare('DELETE FROM ' . $baseTable . ' WHERE member_id = ?');
     $delete->execute([$member_id]);
-    
+
     echo '<script>top.jQuery.colorbox.close();</script>';
     redirect()->simbioAJAX(pluginUrl(reset: true));
+
+} catch (\Exception $e) {
+    toastr($e->getMessage())->error();
 }
 exit;

@@ -57,6 +57,11 @@ if (isset($_POST['form'])) {
                 }
             }
 
+            // Server-side required field validation
+            if (($detail['is_required'] ?? false) && empty($value) && $detail['advfieldtype'] !== 'password') {
+                throw new \Exception('Field "' . htmlspecialchars($detail['name']) . '" wajib diisi.');
+            }
+
             $sqlSet[] = '`' .$detail['field'] . '` = ?';
 
             if ($detail['field'] === 'mpasswd') {
